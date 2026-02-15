@@ -1,0 +1,29 @@
+{
+  "name": "nova",
+  "version": "1.0.0",
+  "description": "A powerful, modular web crawler with Playwright integration",
+  "main": "dist/index.js",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc && node dist/cli.js",
+    "crawl": "node dist/cli.js crawl",
+    "start": "node dist/cli.js",
+    "clean": "rm -rf dist"
+  },
+  "keywords": [
+    "crawler",
+    "web-scraping",
+    "playwright",
+    "parallel-processing"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "playwright": "^1.45.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.3.3"
+  }
+}
