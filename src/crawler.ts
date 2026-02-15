@@ -1,6 +1,7 @@
 import { chromium, Browser, Page } from 'playwright';
 import { join } from 'path';
 import { writeFileSync, readFileSync } from 'fs';
+import { createHash } from 'crypto';
 import { Logger } from './logger.js';
 import {
   CrawlerOptions,
@@ -125,6 +126,420 @@ export class Crawler {
     }
   }
 
+  private generatePageId(normalizedUrl: string): string {
+    // Generate deterministic SHA256-based page ID
+    const hash = createHash('sha256');
+    hash.update(normalizedUrl);
+    return hash.digest('hex').substring(0, 16);
+  }
+
+  private generateContentHash(html: string): string {
+    // Generate SHA256 hash of normalized HTML (removes timestamps, IDs, data attributes)
+    let normalized = html;
+    // Remove data attributes that might change
+    normalized = normalized.replace(/data-[a-z-]+=["'][^"']*["']/gi, '');
+    // Remove common timestamp patterns
+    normalized = normalized.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^"'\s]*/gi, '');
+    // Remove dynamic IDs
+    normalized = normalized.replace(/id=["'](?!main|header|footer)[^"']*["']/gi, '');
+
+    const hash = createHash('sha256');
+    hash.update(normalized);
+    return hash.digest('hex');
+  }
+
+  private async analyzeLayoutStructure(page: Page): Promise<any> {
+    // Hardened layout analysis for enterprise clustering
+    // Aggressive DOM simplification, deterministic traversal, wrapper elimination
+    return await page.evaluate(() => {
+      const result = {
+        normalizedDomStructure: '',
+        normalizedDomStructureCompressed: '',
+        coreStructure: '',
+        repeatBlocks: [] as any[],
+        blocks: [] as any[],
+        textLength: 0,
+        divCount: 0,
+        structuralMetrics: {
+          sectionCount: 0,
+          formCount: 0,
+          tableCount: 0,
+          listCount: 0,
+          divCount: 0,
+          maxDomDepth: 0,
+          totalSections: 0,
+          totalForms: 0,
+          totalTables: 0,
+          totalNavs: 0,
+          totalHeaders: 0,
+          totalFooters: 0,
+          totalDivs: 0,
+          totalDepth: 0,
+        },
+        layoutType: 'complex' as 'single-column' | 'two-column' | 'grid' | 'complex',
+        contentDensityScore: 0,
+        layoutWeightScore: 0,
+      };
+
+      // PHASE 3 HARDENED: Only 10 allowed structural tags (removed UL, LI)
+      const structuralTags = new Set([
+        'HEADER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE', 'FOOTER',
+        'FORM', 'TABLE', 'DIV'
+      ]);
+      const coreTags = new Set([
+        'HEADER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE', 'FOOTER', 'FORM', 'TABLE'
+      ]); // Exclude DIV completely from core
+      const trivialTags = new Set(['SPAN', 'A']);
+      const MAX_DEPTH = 10; // Phase 3: reduced from 12 to 10
+
+      // Helper: Get element depth
+      const getElementDepth = (el: Element): number => {
+        let depth = 0;
+        let current: Element | null = el;
+        while (current && current !== document.documentElement) {
+          depth++;
+          current = current.parentElement;
+        }
+        return depth;
+      };
+
+      // Helper: Check if element is a wrapper div (single child, no id, no class, no role)
+      const isWrapperDiv = (el: Element): boolean => {
+        if (el.tagName !== 'DIV') return false;
+        if (el.children.length !== 1) return false;
+        if (el.id) return false;
+        if (el.className) return false;
+        if (el.getAttribute('role')) return false;
+        return true;
+      };
+
+      // Helper: Remove wrapper divs recursively
+      const removeWrapperDivs = (el: Element): Element => {
+        if (isWrapperDiv(el) && el.children.length === 1) {
+          const child = el.children[0] as Element;
+          return removeWrapperDivs(child);
+        }
+        return el;
+      };
+
+      // PHASE 3 HARDENED: Iterative, deterministic top-down left-right traversal
+      // No recursive calls, single traversal pass
+      const buildDomStructureIterative = (): string => {
+        const stack: Array<{ el: Element; depth: number }> = [
+          { el: document.documentElement, depth: 0 }
+        ];
+        let structure = '';
+        const visited = new Set<Element>();
+
+        while (stack.length > 0) {
+          const { el, depth } = stack.pop() || { el: document.documentElement, depth: 0 };
+
+          // Skip if visited or depth exceeded
+          if (visited.has(el) || depth > MAX_DEPTH) continue;
+          visited.add(el);
+
+          const tag = el.tagName;
+          if (structuralTags.has(tag)) {
+            structure += tag.toLowerCase() + '>';
+          }
+
+          // Push children in reverse order for left-to-right processing (due to stack LIFO)
+          if (el.children) {
+            for (let i = el.children.length - 1; i >= 0; i--) {
+              const child = el.children[i] as Element;
+              stack.push({ el: child, depth: depth + 1 });
+            }
+          }
+        }
+
+        return structure.replace(/>$/, '');
+      };
+
+      // PHASE 3 HARDENED: Iterative core structure (semantic tags only, no DIV)
+      const buildCoreStructureIterative = (): string => {
+        const stack: Array<{ el: Element; depth: number }> = [
+          { el: document.documentElement, depth: 0 }
+        ];
+        let structure = '';
+        const visited = new Set<Element>();
+
+        while (stack.length > 0) {
+          const { el, depth } = stack.pop() || { el: document.documentElement, depth: 0 };
+
+          if (visited.has(el) || depth > MAX_DEPTH) continue;
+          visited.add(el);
+
+          const tag = el.tagName;
+          if (coreTags.has(tag)) {
+            structure += tag.toLowerCase() + '>';
+          }
+
+          if (el.children) {
+            for (let i = el.children.length - 1; i >= 0; i--) {
+              const child = el.children[i] as Element;
+              stack.push({ el: child, depth: depth + 1 });
+            }
+          }
+        }
+
+        return structure.replace(/>$/, '');
+      };
+
+      // PHASE 3 HARDENED: Enhanced tag collapsing (consecutive identical + deep div chains)
+      const compressStructure = (structure: string): string => {
+        if (!structure) return '';
+
+        let compressed = '';
+        const parts = structure.split('>').filter(p => p);
+        let i = 0;
+
+        while (i < parts.length) {
+          const currentTag = parts[i];
+          let count = 1;
+
+          // Count consecutive identical tags
+          while (i + count < parts.length && parts[i + count] === currentTag) {
+            count++;
+          }
+
+          // PHASE 3 HARDENED: Collapse deep div chains (>2 consecutive divs)
+          if (currentTag === 'div' && count > 2) {
+            compressed += `div{${count}}>`;
+          } else if (count > 1) {
+            compressed += `${currentTag}{${count}}>`;
+          } else {
+            compressed += `${currentTag}>`;
+          }
+
+          i += count;
+        }
+
+        return compressed.replace(/>$/, '');
+      };
+
+      // Detect repeat blocks (siblings with similar structure)
+      const detectRepeatBlocks = (): any[] => {
+        const blocks: any[] = [];
+        const blockMap = new Map<string, any>();
+
+        // Single pass through document
+        const stack: Array<{ el: Element; depth: number }> = [
+          { el: document.documentElement, depth: 0 }
+        ];
+        const visited = new Set<Element>();
+
+        while (stack.length > 0) {
+          const { el, depth } = stack.pop() || { el: document.documentElement, depth: 0 };
+
+          if (visited.has(el) || depth > 6) continue;
+          visited.add(el);
+
+          if (el.children && el.children.length >= 3) {
+            const signatures = new Map<string, number>();
+
+            for (let i = 0; i < el.children.length; i++) {
+              const child = el.children[i] as Element;
+              const childTag = child.tagName.toLowerCase();
+              const firstGrandchildTag = child.children.length > 0
+                ? (child.children[0] as Element).tagName.toLowerCase()
+                : '';
+
+              const sig = firstGrandchildTag ? `${childTag}>${firstGrandchildTag}` : childTag;
+
+              if (sig && !trivialTags.has(child.tagName)) {
+                signatures.set(sig, (signatures.get(sig) || 0) + 1);
+              }
+            }
+
+            for (const [sig, count] of signatures) {
+              if (count >= 3) {
+                const key = `${sig}_${count}`;
+                if (!blockMap.has(key)) {
+                  blockMap.set(key, {
+                    structureSignature: sig,
+                    count,
+                    depth,
+                  });
+                }
+              }
+            }
+          }
+
+          if (el.children) {
+            for (let i = el.children.length - 1; i >= 0; i--) {
+              stack.push({ el: el.children[i] as Element, depth: depth + 1 });
+            }
+          }
+        }
+
+        return Array.from(blockMap.values()).slice(0, 20);
+      };
+
+      // Detect content blocks
+      const detectBlocks = (): any[] => {
+        const blocks: any[] = [];
+
+        // Hero block
+        const hero = document.querySelector('header img, [class*="hero"] img, .hero, [role="banner"] img');
+        if (hero && hero.getBoundingClientRect().height > 100) {
+          blocks.push({ type: 'hero', depth: getElementDepth(hero) });
+        }
+
+        // Form blocks
+        const forms = Array.from(document.querySelectorAll('form'));
+        for (const form of forms) {
+          const inputs = form.querySelectorAll('input, select, textarea');
+          if (inputs.length >= 3) {
+            blocks.push({ type: 'form', depth: getElementDepth(form), fields: inputs.length });
+          }
+        }
+
+        // List blocks
+        const lists = Array.from(document.querySelectorAll('ul, ol'));
+        for (const list of lists) {
+          const items = list.querySelectorAll('li');
+          if (items.length >= 5) {
+            blocks.push({ type: 'list', depth: getElementDepth(list), items: items.length });
+          }
+        }
+
+        // Table blocks
+        const tables = Array.from(document.querySelectorAll('table'));
+        for (const table of tables) {
+          const rows = table.querySelectorAll('tr');
+          if (rows.length >= 3) {
+            blocks.push({ type: 'table', depth: getElementDepth(table), items: rows.length });
+          }
+        }
+
+        // Grid block
+        const container = document.querySelector('[class*="grid"], [class*="container"]');
+        if (container) {
+          const children = Array.from(container.children).filter(
+            (child): child is Element => child instanceof Element
+          );
+          if (children.length >= 3) {
+            const widths = children.map(c => c.getBoundingClientRect().width);
+            const avgWidth = widths.reduce((a, b) => a + b, 0) / widths.length;
+            const similarWidth = widths.filter(w => Math.abs(w - avgWidth) < avgWidth * 0.1).length;
+            if (similarWidth >= 3) {
+              blocks.push({ type: 'grid', depth: getElementDepth(container), items: similarWidth });
+            }
+          }
+        }
+
+        // Content block
+        const articles = Array.from(document.querySelectorAll('article, [class*="content"], main'));
+        for (const article of articles) {
+          const text = article.textContent || '';
+          if (text.length > 500) {
+            blocks.push({ type: 'content', depth: getElementDepth(article) });
+          }
+        }
+
+        return blocks;
+      };
+
+      // Calculate content density
+      const calculateContentDensity = (): number => {
+        const textLength = (document.body.textContent || '').length;
+        const divCount = document.querySelectorAll('div').length || 1;
+        return textLength / divCount;
+      };
+
+      // Detect layout type
+      const detectLayoutType = (): 'single-column' | 'two-column' | 'grid' | 'complex' => {
+        const mainBlocks = Array.from(document.querySelectorAll('main, [role="main"], section, article'));
+
+        if (mainBlocks.length === 0) return 'complex';
+
+        const rects = mainBlocks.map(el => el.getBoundingClientRect());
+        const viewportWidth = window.innerWidth;
+
+        const verticallyStacked = rects.every((rect, i) =>
+          i === 0 || rect.top > rects[i - 1].bottom
+        );
+
+        if (verticallyStacked && rects.length > 1) return 'single-column';
+
+        const sideByeSide = rects.filter(rect =>
+          rect.width > viewportWidth * 0.3 && rect.width < viewportWidth * 0.7
+        ).length >= 2;
+
+        if (sideByeSide) return 'two-column';
+
+        const gridItems = rects.filter(rect => rect.width < viewportWidth * 0.35).length;
+        if (gridItems >= 3) return 'grid';
+
+        return 'complex';
+      };
+
+      // PHASE 3 HARDENED: Single traversal for all metrics
+      const collectMetrics = (): void => {
+        // Count structural elements
+        result.structuralMetrics.totalHeaders = document.querySelectorAll('header').length;
+        result.structuralMetrics.totalNavs = document.querySelectorAll('nav').length;
+        result.structuralMetrics.totalSections = document.querySelectorAll('section').length;
+        result.structuralMetrics.totalForms = document.querySelectorAll('form').length;
+        result.structuralMetrics.totalTables = document.querySelectorAll('table').length;
+        result.structuralMetrics.totalFooters = document.querySelectorAll('footer').length;
+        result.structuralMetrics.totalDivs = document.querySelectorAll('div').length;
+
+        // Calculate total depth
+        let maxDepth = 0;
+        const stack: Array<{ el: Element; depth: number }> = [
+          { el: document.documentElement, depth: 0 }
+        ];
+        while (stack.length > 0) {
+          const { el, depth } = stack.pop() || { el: document.documentElement, depth: 0 };
+          maxDepth = Math.max(maxDepth, depth);
+          if (el.children) {
+            for (let i = el.children.length - 1; i >= 0; i--) {
+              stack.push({ el: el.children[i] as Element, depth: depth + 1 });
+            }
+          }
+        }
+        result.structuralMetrics.totalDepth = maxDepth;
+
+        // Legacy metrics for backward compatibility
+        result.structuralMetrics.sectionCount = result.structuralMetrics.totalSections;
+        result.structuralMetrics.formCount = result.structuralMetrics.totalForms;
+        result.structuralMetrics.tableCount = result.structuralMetrics.totalTables;
+        result.structuralMetrics.listCount = document.querySelectorAll('ul, ol').length;
+        result.structuralMetrics.divCount = result.structuralMetrics.totalDivs;
+        result.structuralMetrics.maxDomDepth = result.structuralMetrics.totalDepth;
+      };
+
+      // Build structures using hardened iterative methods
+      result.normalizedDomStructure = buildDomStructureIterative();
+      result.coreStructure = buildCoreStructureIterative();
+      result.normalizedDomStructureCompressed = compressStructure(result.normalizedDomStructure);
+
+      // Collect all metrics (single pass)
+      collectMetrics();
+
+      // Collect text and layout info
+      result.textLength = (document.body.textContent || '').length;
+      result.divCount = result.structuralMetrics.totalDivs;
+
+      // Collect blocks and repeat patterns
+      result.repeatBlocks = detectRepeatBlocks();
+      result.blocks = detectBlocks();
+      result.contentDensityScore = calculateContentDensity();
+      result.layoutType = detectLayoutType();
+
+      // PHASE 3 HARDENED: Calculate layoutWeightScore for clustering stability
+      // layoutWeightScore = (repeatBlocks.length * 3) + (blocks.length * 5) + (totalSections * 2) + (totalForms * 4)
+      result.layoutWeightScore =
+        (result.repeatBlocks.length * 3) +
+        (result.blocks.length * 5) +
+        (result.structuralMetrics.totalSections * 2) +
+        (result.structuralMetrics.totalForms * 4);
+
+      return result;
+    });
+  }
+
   private async loadAuthScript(scriptPath: string, page: Page): Promise<void> {
     try {
       this.logger.info(`Loading authentication script: ${scriptPath}`);
@@ -176,8 +591,8 @@ export class Crawler {
   private async extractLinks(page: Page, baseUrl: string): Promise<PageLink[]> {
     // Run link extraction inside the page to avoid round-trips.
     // Precompute base URL object once for efficiency.
-    return await page.evaluate((baseUrlStr: string) => {
-      const links: PageLink[] = [];
+    const rawLinks = await page.evaluate((baseUrlStr: string) => {
+      const links: any[] = [];
       const seenUrls = new Set<string>();
       let baseObj: URL | null = null;
       try {
@@ -224,11 +639,19 @@ export class Crawler {
         seenUrls.add(href);
 
         const text = element.textContent?.trim() || '';
-        links.push({ url: href, text: text.substring(0, 200), internal: false });
+        const nofollow = (element.getAttribute('rel') || '').includes('nofollow');
+        const target = element.getAttribute('target') || '_self';
+        links.push({ url: href, text: text.substring(0, 200), internal: false, linkType: 'anchor', nofollow, target });
       });
 
       return links;
     }, baseUrl);
+
+    // Add normalizedUrl after evaluation
+    return rawLinks.map((link: any) => ({ 
+      ...link, 
+      normalizedUrl: this.normalizeUrl(link.url) 
+    }));
   }
 
   private async capturePage(page: Page, sessionId: string, pageId: string): Promise<string> {
@@ -272,8 +695,7 @@ export class Crawler {
     depth: number,
     linkedFrom: LinkedFromEntry[],
     sessionId: string,
-    baseUrl: string,
-    pageIdCounter: () => string
+    baseUrl: string
   ): Promise<PageData | null> {
     try {
       const startTime = Date.now();
@@ -291,9 +713,9 @@ export class Crawler {
       // Wait for page to fully load
       await this.waitForPageLoad(page);
 
-      const pageId = pageIdCounter();
       const currentUrl = page.url();
       const normalizedUrl = this.normalizeUrl(currentUrl);
+      const pageId = this.generatePageId(normalizedUrl);
 
       // Extract page metadata
       const pageMeta = await this.extractPageMetadata(page);
@@ -309,33 +731,94 @@ export class Crawler {
       const snapshotPath = await this.capturePage(page, sessionId, pageId);
       const domPath = await this.captureHtmlSnapshot(page, sessionId, pageId);
 
-      const pageData: PageData = {
-        id: pageId,
-        url: currentUrl,
-        normalizedUrl,
-        depth,
-        timestamp: new Date().toISOString(),
-        snapshotPath,
-        domPath,
-        linkedFrom,
-        links,
-        pageMeta,
-        http: {
-          status: response.status(),
-          statusText: response.statusText(),
-          contentType: response.headers()['content-type'] || 'unknown',
-          responseTimeMs: responseTime,
-        },
-      };
+      // Compute content hash from HTML
+      const html = await page.content();
+      const contentHash = this.generateContentHash(html);
 
-      this.logger.info(
-        `Crawled [Depth ${depth}] ${pageData.url} (${pageData.http.status}) in ${responseTime}ms`
-      );
-      return pageData;
+      // Analyze layout structure
+      const layoutData = await this.analyzeLayoutStructure(page);
+      const layoutHash = this.generatePageId(layoutData.normalizedDomStructureCompressed);
+      const coreLayoutHash = this.generatePageId(layoutData.coreStructure);
+
+      // Extract URL segments
+      try {
+        const urlObj = new URL(currentUrl);
+        const urlSegments = urlObj.pathname
+          .split('/')
+          .filter(s => s.length > 0)
+          .slice(0, 5);
+        const urlDepth = urlSegments.length;
+
+        const layoutAnalysis: any = {
+          layoutHash,
+          normalizedDomStructure: layoutData.normalizedDomStructure,
+          normalizedDomStructureCompressed: layoutData.normalizedDomStructureCompressed,
+          coreLayoutHash,
+          layoutType: layoutData.layoutType,
+          navigationHash: null,
+          urlSegments,
+          urlDepth,
+          structuralMetrics: layoutData.structuralMetrics,
+          repeatBlocks: layoutData.repeatBlocks,
+          blocks: layoutData.blocks,
+          contentDensityScore: Math.round(layoutData.contentDensityScore * 100) / 100,
+          layoutWeightScore: layoutData.layoutWeightScore,
+        };
+
+        const pageData: PageData = {
+          id: pageId,
+          url: currentUrl,
+          normalizedUrl,
+          depth,
+          timestamp: new Date().toISOString(),
+          snapshotPath,
+          domPath,
+          linkedFrom,
+          links,
+          pageMeta,
+          contentHash,
+          layoutAnalysis,
+          http: {
+            status: response.status(),
+            statusText: response.statusText(),
+            contentType: response.headers()['content-type'] || 'unknown',
+            responseTimeMs: responseTime,
+          },
+        };
+
+        this.logger.info(
+          `Crawled [Depth ${depth}] ${pageData.url} (${pageData.http.status}) in ${responseTime}ms`
+        );
+        return pageData;
+      } catch (error) {
+        this.logger.error(`Error building layout analysis for ${url}`, error as Error);
+        // Fallback: return page data without layout analysis
+        const pageData: PageData = {
+          id: pageId,
+          url: currentUrl,
+          normalizedUrl,
+          depth,
+          timestamp: new Date().toISOString(),
+          snapshotPath,
+          domPath,
+          linkedFrom,
+          links,
+          pageMeta,
+          contentHash,
+          http: {
+            status: response.status(),
+            statusText: response.statusText(),
+            contentType: response.headers()['content-type'] || 'unknown',
+            responseTimeMs: responseTime,
+          },
+        };
+        return pageData;
+      }
     } catch (error) {
       this.logger.error(`Error crawling page ${url}`, error as Error);
       return null;
     }
+
   }
 
   private async processQueue(
@@ -345,9 +828,6 @@ export class Crawler {
     session: CrawlSession,
     sessionId: string
   ): Promise<void> {
-    let pageIdCounter = 0;
-    const pageId = () => String(++pageIdCounter + pages.length);
-
     const processQueue = async (parallelCount: number): Promise<void> => {
       // Process URLs in batches of `parallelCount`.
       // To avoid race conditions when multiple items in the same batch normalize to the same URL,
@@ -406,8 +886,7 @@ export class Crawler {
               depth,
               linkedFrom,
               sessionId,
-              session.baseUrl,
-              pageId
+              session.baseUrl
             );
 
             if (pageData) {

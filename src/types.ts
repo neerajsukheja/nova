@@ -1,7 +1,11 @@
 export interface PageLink {
   url: string;
+  normalizedUrl: string;
   text: string;
   internal: boolean;
+  linkType: 'anchor' | 'form' | 'button';
+  nofollow: boolean;
+  target: string;
 }
 
 export interface LinkedFromEntry {
@@ -25,30 +29,90 @@ export interface HttpInfo {
 }
 
 export interface PageData {
-  id: string;
+  id: string; // SHA256 hash of normalizedUrl
   url: string;
   normalizedUrl: string;
   depth: number;
   timestamp: string;
+  contentHash: string; // SHA256 hash of normalized page content
   snapshotPath: string;
   domPath: string;
   linkedFrom: LinkedFromEntry[];
   links: PageLink[];
   pageMeta: PageMetadata;
   http: HttpInfo;
+  layoutAnalysis?: LayoutAnalysis;
+}
+
+export interface RepeatBlock {
+  structureSignature: string;
+  count: number;
+  depth?: number;
+}
+
+export interface BlockSegment {
+  type: 'hero' | 'form' | 'list' | 'table' | 'grid' | 'content';
+  depth: number;
+  fields?: number;
+  items?: number;
+}
+
+export interface StructuralMetrics {
+  sectionCount: number;
+  formCount: number;
+  tableCount: number;
+  listCount: number;
+  divCount: number;
+  maxDomDepth: number;
+  // Enhanced metrics for hardened clustering
+  totalSections: number;
+  totalForms: number;
+  totalTables: number;
+  totalNavs: number;
+  totalHeaders: number;
+  totalFooters: number;
+  totalDivs: number;
+  totalDepth: number;
+}
+
+export interface LayoutAnalysis {
+  // Original fields (maintained)
+  layoutHash: string;
+  normalizedDomStructure: string;
+  layoutType: 'single-column' | 'two-column' | 'grid' | 'complex';
+  navigationHash: string | null;
+  urlSegments: string[];
+  urlDepth: number;
+  structuralMetrics: StructuralMetrics;
+  repeatBlocks: RepeatBlock[];
+  
+  // Enterprise clustering fields
+  normalizedDomStructureCompressed: string;
+  coreLayoutHash: string;
+  blocks: BlockSegment[];
+  contentDensityScore: number;
+  
+  // NEW: Hardened clustering signal
+  layoutWeightScore: number;
 }
 
 export interface CrawlStats {
   totalPages: number;
-  totalLinksExtracted?: number;
-  totalExternalLinks?: number;
+  totalInternalLinks: number;
+  totalExternalLinks: number;
+  failedPages: number;
+  redirectedPages: number;
+  averageResponseTimeMs: number;
 }
 
 export interface CrawlSession {
   id: string;
   startedAt: string;
+  endedAt?: string;
+  durationMs?: number;
   baseUrl: string;
   authenticated: boolean;
+  crawlVersion: string;
   depth?: number;
   maxPages?: number;
 }

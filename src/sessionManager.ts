@@ -41,6 +41,7 @@ export class SessionManager {
       startedAt,
       baseUrl,
       authenticated,
+      crawlVersion: '2.0.0',
       depth,
       maxPages,
     };
@@ -106,10 +107,54 @@ export class SessionManager {
     const sessionDir = this.getSessionDir(sessionId);
     const pageFile = join(sessionDir, 'page.json');
 
+    // Compute improved stats
+    let totalInternalLinks = 0;
+    let totalExternalLinks = 0;
+    let failedPages = 0;
+    let redirectedPages = 0;
+    let totalResponseTimeMs = 0;
+
+    pages.forEach((page) => {
+      page.links.forEach((link) => {
+        if (link.internal) {
+          totalInternalLinks++;
+        } else {
+          totalExternalLinks++;
+        }
+      });
+
+      const status = page.http.status;
+      if (status >= 400) {
+        failedPages++;
+      } else if (status >= 300 && status < 400) {
+        redirectedPages++;
+      }
+
+      totalResponseTimeMs += page.http.responseTimeMs;
+    });
+
+    const averageResponseTimeMs = pages.length > 0 ? Math.round(totalResponseTimeMs / pages.length) : 0;
+
+    // Set endedAt and compute durationMs
+    const endedAt = new Date().toISOString();
+    const startTime = new Date(session.startedAt).getTime();
+    const endTime = new Date(endedAt).getTime();
+    const durationMs = endTime - startTime;
+
     const crawlData: CrawlData = {
-      crawlSession: session,
+      crawlSession: {
+        ...session,
+        endedAt,
+        durationMs,
+        crawlVersion: '2.0.0',
+      },
       stats: {
         totalPages: pages.length,
+        totalInternalLinks,
+        totalExternalLinks,
+        failedPages,
+        redirectedPages,
+        averageResponseTimeMs,
       },
       pages,
     };
