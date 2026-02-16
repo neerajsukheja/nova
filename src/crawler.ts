@@ -1,5 +1,5 @@
 import { chromium, Browser, Page } from 'playwright';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { writeFileSync, readFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { Logger } from './logger.js';
@@ -10,6 +10,9 @@ import {
   LinkedFromEntry,
   SessionState,
   CrawlSession,
+  LayoutAnalysis,
+  RepeatBlock,
+  BlockSegment,
 } from './types.js';
 import { SessionManager } from './sessionManager.js';
 
@@ -64,10 +67,23 @@ export class Crawler {
       if (!['http:', 'https:'].includes(urlObj.protocol)) {
         return false;
       }
+      // Prevent localhost and private IPs from being crawled in production
+      const hostname = urlObj.hostname || '';
+      if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname.startsWith('192.168.') || hostname.startsWith('10.')) {
+        this.logger.warn(`Blocked crawl attempt to private IP: ${url}`);
+        return false;
+      }
       return true;
     } catch {
       return false;
     }
+  }
+
+  // Security: Validate path to prevent directory traversal attacks
+  private validateFilePath(basePath: string, fullPath: string): boolean {
+    const base = resolve(basePath);
+    const full = resolve(fullPath);
+    return full.startsWith(base);
   }
 
   private isHtmlContent(url: string): boolean {
@@ -148,16 +164,16 @@ export class Crawler {
     return hash.digest('hex');
   }
 
-  private async analyzeLayoutStructure(page: Page): Promise<any> {
+  private async analyzeLayoutStructure(page: Page): Promise<LayoutAnalysis> {
     // Hardened layout analysis for enterprise clustering
     // Aggressive DOM simplification, deterministic traversal, wrapper elimination
-    return await page.evaluate(() => {
+    return await page.evaluate((): LayoutAnalysis => {
       const result = {
         normalizedDomStructure: '',
         normalizedDomStructureCompressed: '',
         coreStructure: '',
-        repeatBlocks: [] as any[],
-        blocks: [] as any[],
+        repeatBlocks: [] as RepeatBlock[],
+        blocks: [] as BlockSegment[],
         textLength: 0,
         divCount: 0,
         structuralMetrics: {
@@ -318,9 +334,9 @@ export class Crawler {
       };
 
       // Detect repeat blocks (siblings with similar structure)
-      const detectRepeatBlocks = (): any[] => {
-        const blocks: any[] = [];
-        const blockMap = new Map<string, any>();
+      const detectRepeatBlocks = (): RepeatBlock[] => {
+        const blocks: RepeatBlock[] = [];
+        const blockMap = new Map<string, RepeatBlock>();
 
         // Single pass through document
         const stack: Array<{ el: Element; depth: number }> = [
@@ -376,8 +392,8 @@ export class Crawler {
       };
 
       // Detect content blocks
-      const detectBlocks = (): any[] => {
-        const blocks: any[] = [];
+      const detectBlocks = (): BlockSegment[] => {
+        const blocks: BlockSegment[] = [];
 
         // Hero block
         const hero = document.querySelector('header img, [class*="hero"] img, .hero, [role="banner"] img');
@@ -579,7 +595,7 @@ export class Crawler {
       };
 
       return {
-        title: (document as any).title || '',
+        title: document.title || '',
         description: getMetaContent('description'),
         canonical: (document.querySelector('link[rel="canonical"]') as HTMLLinkElement)?.getAttribute('href') || '',
         language: document.documentElement.lang || '',
@@ -592,7 +608,7 @@ export class Crawler {
     // Run link extraction inside the page to avoid round-trips.
     // Precompute base URL object once for efficiency.
     const rawLinks = await page.evaluate((baseUrlStr: string) => {
-      const links: any[] = [];
+      const links: PageLink[] = [];
       const seenUrls = new Set<string>();
       let baseObj: URL | null = null;
       try {
@@ -648,7 +664,7 @@ export class Crawler {
     }, baseUrl);
 
     // Add normalizedUrl after evaluation
-    return rawLinks.map((link: any) => ({ 
+    return rawLinks.map((link: PageLink) => ({ 
       ...link, 
       normalizedUrl: this.normalizeUrl(link.url) 
     }));
@@ -738,8 +754,7 @@ export class Crawler {
       // Analyze layout structure
       const layoutData = await this.analyzeLayoutStructure(page);
       const layoutHash = this.generatePageId(layoutData.normalizedDomStructureCompressed);
-      const coreLayoutHash = this.generatePageId(layoutData.coreStructure);
-
+        const coreLayoutHash = this.generatePageId(layoutData.coreStructure || '');
       // Extract URL segments
       try {
         const urlObj = new URL(currentUrl);
@@ -749,7 +764,7 @@ export class Crawler {
           .slice(0, 5);
         const urlDepth = urlSegments.length;
 
-        const layoutAnalysis: any = {
+        const layoutAnalysis: LayoutAnalysis = {
           layoutHash,
           normalizedDomStructure: layoutData.normalizedDomStructure,
           normalizedDomStructureCompressed: layoutData.normalizedDomStructureCompressed,

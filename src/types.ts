@@ -1,6 +1,6 @@
 export interface PageLink {
   url: string;
-  normalizedUrl: string;
+  normalizedUrl?: string;
   text: string;
   internal: boolean;
   linkType: 'anchor' | 'form' | 'button';
@@ -77,20 +77,23 @@ export interface StructuralMetrics {
 
 export interface LayoutAnalysis {
   // Original fields (maintained)
-  layoutHash: string;
+  layoutHash?: string;
   normalizedDomStructure: string;
-  layoutType: 'single-column' | 'two-column' | 'grid' | 'complex';
-  navigationHash: string | null;
-  urlSegments: string[];
-  urlDepth: number;
+  layoutType?: 'single-column' | 'two-column' | 'grid' | 'complex';
+  navigationHash?: string | null;
+  urlSegments?: string[];
+  urlDepth?: number;
   structuralMetrics: StructuralMetrics;
   repeatBlocks: RepeatBlock[];
   
   // Enterprise clustering fields
   normalizedDomStructureCompressed: string;
-  coreLayoutHash: string;
+  coreLayoutHash?: string;
+  coreStructure?: string;
   blocks: BlockSegment[];
   contentDensityScore: number;
+  textLength?: number;
+  divCount?: number;
   
   // NEW: Hardened clustering signal
   layoutWeightScore: number;

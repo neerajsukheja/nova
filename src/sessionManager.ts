@@ -1,5 +1,5 @@
 import { writeFileSync, readFileSync, existsSync, mkdirSync, readdirSync } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { CrawlSession, SessionState, PageData, CrawlData } from './types.js';
 import { Logger } from './logger.js';
 
@@ -10,6 +10,22 @@ export class SessionManager {
   constructor(storageDir: string = './storage', logger?: Logger) {
     this.storageDir = storageDir;
     this.logger = logger || new Logger();
+  }
+
+  // Security: Validate path to prevent directory traversal attacks
+  private validatePath(requestedPath: string): boolean {
+    const basePath = resolve(this.storageDir);
+    const fullPath = resolve(requestedPath);
+    return fullPath.startsWith(basePath);
+  }
+
+  // Security: Sanitize session ID to prevent directory traversal
+  private sanitizeSessionId(sessionId: string): string {
+    // Session IDs should match format: session_YYYY_MM_DD_NN
+    if (!/^session_\d{4}_\d{2}_\d{2}_\d{2}$/.test(sessionId)) {
+      throw new Error(`Invalid session ID format: ${sessionId}`);
+    }
+    return sessionId;
   }
 
   generateSessionId(): string {
@@ -48,7 +64,12 @@ export class SessionManager {
   }
 
   getSessionDir(sessionId: string): string {
-    return join(this.storageDir, sessionId);
+    const sanitized = this.sanitizeSessionId(sessionId);
+    const sessionDir = join(this.storageDir, sanitized);
+    if (!this.validatePath(sessionDir)) {
+      throw new Error(`Access denied: Invalid path for session ${sessionId}`);
+    }
+    return sessionDir;
   }
 
   initializeSessionDirs(sessionId: string): void {
@@ -195,8 +216,8 @@ export class SessionManager {
       // Use readdirSync imported above and filter directories that match session_*
       const entries = readdirSync(storageDir, { withFileTypes: true });
       return entries
-        .filter((entry: any) => entry.isDirectory() && entry.name.startsWith('session_'))
-        .map((entry: any) => entry.name);
+        .filter((entry): entry is import('fs').Dirent => entry.isDirectory() && entry.name.startsWith('session_'))
+        .map((entry) => entry.name);
     } catch (error) {
       this.logger.error('Failed to list sessions', error as Error);
       return [];

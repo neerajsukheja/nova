@@ -2,9 +2,21 @@ import { Crawler } from './crawler.js';
 import { SessionManager } from './sessionManager.js';
 import { Logger, LogLevel } from './logger.js';
 
+interface CLIArguments {
+  command: 'crawl' | 'resume' | 'list' | 'help';
+  url?: string;
+  depth?: number;
+  parallel?: number;
+  maxPages?: number;
+  auth?: string;
+  storage?: string;
+  verbose?: boolean;
+  [key: string]: string | number | boolean | undefined;
+}
+
 class CLIParser {
-  parseArgs(args: string[]): Record<string, any> {
-    const parsed: Record<string, any> = {
+  parseArgs(args: string[]): CLIArguments {
+    const parsed: CLIArguments = {
       command: 'help',
     };
 
@@ -12,7 +24,10 @@ class CLIParser {
       return parsed;
     }
 
-    parsed.command = args[0];
+    const firstArg = args[0];
+    if (['crawl', 'resume', 'list', 'help'].includes(firstArg)) {
+      parsed.command = firstArg as 'crawl' | 'resume' | 'list' | 'help';
+    }
 
     for (let i = 1; i < args.length; i++) {
       const arg = args[i];
@@ -22,10 +37,16 @@ class CLIParser {
         const nextArg = args[i + 1];
 
         if (nextArg && !nextArg.startsWith('--')) {
-          parsed[key] = nextArg;
+          const value = nextArg;
+          // Type conversion for known numeric options
+          if (['depth', 'parallel', 'max-pages'].includes(key)) {
+            parsed[key.replace(/-/g, '')] = parseInt(value, 10);
+          } else {
+            parsed[key.replace(/-/g, '')] = value;
+          }
           i++;
         } else {
-          parsed[key] = true;
+          parsed[key.replace(/-/g, '')] = true;
         }
       } else if (arg.startsWith('-')) {
         const key = arg.substring(1);
@@ -65,7 +86,7 @@ Examples:
   `);
 }
 
-async function crawlCommand(args: Record<string, any>, logger: Logger): Promise<void> {
+async function crawlCommand(args: CLIArguments, logger: Logger): Promise<void> {
   if (!args.url) {
     console.error('Error: URL is required for crawl command');
     await showHelp();
@@ -80,9 +101,9 @@ async function crawlCommand(args: Record<string, any>, logger: Logger): Promise<
     const crawler = new Crawler(
       {
         baseUrl: args.url,
-        maxDepth: parseInt(args.depth) || 5,
-        parallelInstances: parseInt(args.parallel) || 3,
-        maxPages: parseInt(args['max-pages']) || 1000,
+        maxDepth: args.depth || 5,
+        parallelInstances: args.parallel || 3,
+        maxPages: args.maxPages || 1000,
         sessionStorageDir: args.storage || './storage',
         authScript: args.auth,
       },
@@ -100,7 +121,7 @@ async function crawlCommand(args: Record<string, any>, logger: Logger): Promise<
   }
 }
 
-async function resumeCommand(args: Record<string, any>, logger: Logger): Promise<void> {
+async function resumeCommand(args: CLIArguments, logger: Logger): Promise<void> {
   if (!args.url) {
     console.error('Error: Session ID is required for resume command');
     await showHelp();
@@ -130,7 +151,7 @@ async function resumeCommand(args: Record<string, any>, logger: Logger): Promise
       {
         baseUrl: crawlData.crawlSession.baseUrl,
         maxDepth: crawlData.crawlSession.depth || 5,
-        parallelInstances: parseInt(args.parallel) || 3,
+        parallelInstances: args.parallel !== undefined ? parseInt(args.parallel as unknown as string) : 3,
         maxPages: crawlData.crawlSession.maxPages || 1000,
         sessionStorageDir: args.storage || './storage',
         authScript: args.auth,
@@ -148,7 +169,7 @@ async function resumeCommand(args: Record<string, any>, logger: Logger): Promise
   }
 }
 
-async function listCommand(_args: Record<string, any>, logger: Logger): Promise<void> {
+async function listCommand(_args: CLIArguments, logger: Logger): Promise<void> {
   const sessionManager = new SessionManager('./storage', logger);
   const sessions = sessionManager.listSessions();
 
